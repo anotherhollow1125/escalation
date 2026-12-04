@@ -95,35 +95,55 @@ where
 #[derive(Debug)]
 pub struct Report<E> {
     inner: E,
+    context: Box<Context>,
+}
+
+#[derive(Debug)]
+struct Context {
     cause: ErrorCause,
     trace: Vec<ErrorInfo>,
 }
 
 impl<E> Report<E> {
     pub fn new(top: E, cause: ErrorCause, trace: Vec<ErrorInfo>) -> Self {
+        let context = Box::new(Context { cause, trace });
+
         Self {
             inner: top,
-            cause,
-            trace,
+            context,
         }
     }
 
     /// alias of `new` function.
     pub fn from_parts(top: E, cause: ErrorCause, trace: Vec<ErrorInfo>) -> Self {
+        let context = Box::new(Context { cause, trace });
+
         Self {
             inner: top,
-            cause,
-            trace,
+            context,
         }
     }
 
     pub fn handle(self) -> (E, ErrorCause, Vec<ErrorInfo>) {
-        (self.inner, self.cause, self.trace)
+        let Self { inner, context } = self;
+        let Context { cause, trace } = *context;
+
+        (inner, cause, trace)
     }
 
     /// alias of `handle` method.
     pub fn into_parts(self) -> (E, ErrorCause, Vec<ErrorInfo>) {
-        (self.inner, self.cause, self.trace)
+        let Self { inner, context } = self;
+        let Context { cause, trace } = *context;
+
+        (inner, cause, trace)
+    }
+
+    fn parts(&self) -> (&E, &ErrorCause, &[ErrorInfo]) {
+        let Self { inner, context } = self;
+        let Context { cause, trace } = &**context;
+
+        (inner, cause, trace)
     }
 
     /// return reference of the top error of report.
@@ -133,23 +153,19 @@ impl<E> Report<E> {
 
     /// return reference of the cause of report.
     pub fn cause(&self) -> &ErrorCause {
-        &self.cause
+        &self.context.cause
     }
 
     /// return reference of the trace of report.
     pub fn trace(&self) -> &Vec<ErrorInfo> {
-        &self.trace
+        &self.context.trace
     }
 
     pub fn summarize(&self) -> String
     where
         E: Display,
     {
-        let Report {
-            inner,
-            cause,
-            trace,
-        } = self;
+        let (inner, cause, trace) = self.parts();
 
         let trace = trace
             .iter()
@@ -173,16 +189,11 @@ Trace:
     where
         F: FnOnce(E) -> T,
     {
-        let Report {
-            inner,
-            cause,
-            trace,
-        } = self;
+        let Report { inner, context } = self;
 
         Report {
             inner: f(inner),
-            cause,
-            trace,
+            context,
         }
     }
 }
@@ -207,10 +218,12 @@ where
     {
         use serde::ser::SerializeStruct;
 
+        let (inner, cause, trace) = self.parts();
+
         let mut s = serializer.serialize_struct("Report", 3)?;
-        s.serialize_field("inner", &self.inner.to_string())?;
-        s.serialize_field("cause", &self.cause)?;
-        s.serialize_field("trace", &self.trace)?;
+        s.serialize_field("inner", &inner.to_string())?;
+        s.serialize_field("cause", cause)?;
+        s.serialize_field("trace", trace)?;
         s.end()
     }
 }
@@ -250,11 +263,7 @@ where
     U: Classify<T>,
 {
     fn decompose_with_classify(report: Report<T>) -> DecomposedWithClassify<U> {
-        let Report {
-            inner,
-            cause,
-            trace,
-        } = report;
+        let (inner, cause, trace) = report.handle();
 
         DecomposedWithClassify {
             cause,
@@ -264,11 +273,7 @@ where
     }
 
     fn decompose(report: Report<T>) -> Decomposed<U> {
-        let Report {
-            inner: _,
-            cause,
-            trace,
-        } = report;
+        let (_inner, cause, trace) = report.handle();
 
         Decomposed {
             cause,
@@ -332,11 +337,7 @@ where
 
         trace.push(location);
 
-        Report {
-            inner: classified,
-            cause,
-            trace,
-        }
+        Report::new(classified, cause, trace)
     }
 }
 
@@ -360,10 +361,10 @@ where
             error_type_name: type_name::<E>(),
         };
 
-        Report {
-            inner: self,
+        Report::new(
+            self,
             cause,
-            trace: vec![ErrorInfo {
+            vec![ErrorInfo {
                 error_type_name: type_name::<E>(),
                 path: location.file(),
                 fn_name: "<unknown>",
@@ -372,7 +373,7 @@ where
                 expr: "<unknown>",
                 tag: "<unknown>",
             }],
-        }
+        )
     }
 
     fn into_report_with_error_info(self, error_info: ErrorInfo) -> Report<Self> {
@@ -382,10 +383,6 @@ where
             error_type_name: type_name::<E>(),
         };
 
-        Report {
-            inner: self,
-            cause,
-            trace: vec![error_info],
-        }
+        Report::new(self, cause, vec![error_info])
     }
 }
